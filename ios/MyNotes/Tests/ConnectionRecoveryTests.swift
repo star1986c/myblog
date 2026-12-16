@@ -1,3 +1,4 @@
+import Network
 import XCTest
 @testable import MyNotes
 @testable import NotesCore
@@ -225,5 +226,80 @@ extension ConnectionRecoveryTests {
     XCTAssertEqual(MobileTicketMetrics.duration(nil, nil), "—")
     XCTAssertEqual(MobileTicketMetrics.duration(start, nil), "未完成")
     XCTAssertEqual((0...7).map { HermesChatStore.mobileRetryDelay($0) }, [0.5, 2, 4, 8, 16, 32, 45, 45])
+  }
+}
+
+private final class LocalChatTicket: URLProtocol, @unchecked Sendable {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func startLoading() {
+    guard let url = request.url else { return }
+    let body = url.path.hasSuffix("/profiles")
+      ? #"{"profiles":[{"id":"send-test","label":"Test"}]}"#
+      : #"{"ticket":"fixture","spaceIds":["send-test"],"expiresInSeconds":60}"#
+    client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200,
+      httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(body.utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+  override func stopLoading() {}
+}
+
+extension ConnectionRecoveryTests {
+  func testSendAcrossMobileConnections() async throws {
+    // Exercise the real handshake, encryption and outbound checks against loopback only.
+    let params = NWParameters.tcp
+    params.requiredInterfaceType = .loopback
+    params.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+    let listener = try NWListener(using: params)
+    let queue = DispatchQueue(label: "local-chat-test")
+    listener.newConnectionHandler = { peer in
+      peer.start(queue: queue)
+      let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
+      let context = NWConnection.ContentContext(identifier: "ready", metadata: [metadata])
+      peer.send(content: Data(#"{"type":"ready","multiplex":true}"#.utf8), contentContext: context,
+                isComplete: true, completion: .idempotent)
+      Self.drain(peer)
+    }
+    listener.start(queue: queue)
+    defer { listener.cancel() }
+    try await waitUntil { (listener.port?.rawValue ?? 0) > 0 }
+    let port = try XCTUnwrap(listener.port)
+    let client = HermesChatClient(relayURL: URL(string: "ws://127.0.0.1:\(port.rawValue)/")!)
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.protocolClasses = [LocalChatTicket.self]
+    let session = URLSession(configuration: cfg)
+    defer { session.invalidateAndCancel() }
+    let api = NotesAPIClient(baseURL: URL(string: "https://fixture.invalid/")!, session: session)
+    let store = HermesChatStore(api: api, keyStore: FixtureKeys(), client: client,
+      defaults: UserDefaults(suiteName: UUID().uuidString)!)
+    await store.start()
+    for step in 0...2 {
+      if step == 1 { await store.mobilePathChanged(online: true) }
+      if step == 2 { await store.suspendTransport() }
+      if step > 0 { await store.recoverMobileConnection() }
+      try await waitUntil { store.connectionState == .connected }
+      do {
+        _ = try await client.sendMessage(spaceID: "send-test", text: "stale",
+          attachments: [], expectedConfigurationGeneration: -1)
+        XCTFail("An obsolete connection must not send")
+      } catch HermesChatStoreError.connectionChanged {}
+      let sent = await store.send(text: "test-\(step)", spaceID: "send-test")
+      XCTAssertTrue(sent, store.errorMessage ?? "send failed")
+      let option = HermesChatInteractionOption(id: "yes", label: "Yes")
+      let id = UUID().uuidString.lowercased()
+      let prompt = HermesChatMessage(id: id, sender: "agent", sentAt: 1, sequence: 1, text: "Test",
+        interaction: .init(id: id, kind: "choice", state: "pending", expiresAt: 0, options: [option]))
+      await store.chooseInteractionOption(message: prompt, option: option, spaceID: "send-test")
+      XCTAssertNil(store.errorMessage)
+    }
+    await store.stop()
+  }
+
+  private nonisolated static func drain(_ peer: NWConnection) {
+    peer.receiveMessage { data, _, _, error in
+      guard data != nil, error == nil else { peer.cancel(); return }
+      drain(peer)
+    }
   }
 }

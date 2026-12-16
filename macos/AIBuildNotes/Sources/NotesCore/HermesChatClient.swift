@@ -252,10 +252,7 @@ public actor HermesChatClient {
     attachments: [HermesChatAttachmentDescriptor],
     expectedConfigurationGeneration: Int
   ) async throws -> HermesChatMessage {
-    let profile = try requireReadyProfile(spaceID)
-    guard profile.configurationGeneration == expectedConfigurationGeneration else {
-      throw HermesChatCryptoError.invalidKey
-    }
+    let profile = try requireReadyProfile(spaceID, expectedEpoch: expectedConfigurationGeneration)
     let id = UUID().uuidString.lowercased()
     let sentAt = Int64(Date().timeIntervalSince1970 * 1_000)
     let envelope = try profile.crypto.encryptMessageEnvelope(
@@ -286,10 +283,7 @@ public actor HermesChatClient {
     messageID: String,
     expectedConfigurationGeneration: Int
   ) async throws -> String {
-    let profile = try requireReadyProfile(spaceID)
-    guard profile.configurationGeneration == expectedConfigurationGeneration else {
-      throw HermesChatCryptoError.invalidKey
-    }
+    let profile = try requireReadyProfile(spaceID, expectedEpoch: expectedConfigurationGeneration)
     let id = messageID
     let envelope = try profile.crypto.encryptInteractionEnvelope(
       promptID: promptID,
@@ -592,9 +586,12 @@ public actor HermesChatClient {
     try await socket.send(.string(text))
   }
 
-  private func requireReadyProfile(_ spaceID: String) throws -> ProfileState {
+  private func requireReadyProfile(_ spaceID: String, expectedEpoch: Int) throws -> ProfileState {
     guard ready, socket != nil, !closing else { throw URLError(.notConnectedToInternet) }
-    return try requireProfile(spaceID)
+    guard let profile = profiles[spaceID], profile.configurationGeneration == expectedEpoch else {
+      throw HermesChatStoreError.connectionChanged
+    }
+    return profile
   }
 
   private func requireProfile(_ spaceID: String) throws -> ProfileState {

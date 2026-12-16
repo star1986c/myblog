@@ -451,6 +451,8 @@ public final class HermesChatStore: ObservableObject {
 
     isSending = true
     defer { isSending = false }
+    // Keep the key/history generation stable across uploads. The client checks
+    // the socket epoch assigned at connect time, which can change independently.
     let sendConfigurationGeneration = configurationGeneration
     var awaitingGeneration: UInt64?
     do {
@@ -492,7 +494,7 @@ public final class HermesChatStore: ObservableObject {
         spaceID: spaceID,
         text: normalized,
         attachments: descriptors,
-        expectedConfigurationGeneration: sendConfigurationGeneration
+        expectedConfigurationGeneration: acceptedEpoch
       )
       guard sendConfigurationGeneration == configurationGeneration else {
         throw HermesChatStoreError.configurationChanged
@@ -540,7 +542,7 @@ public final class HermesChatStore: ObservableObject {
         promptID: interaction.id,
         optionID: option.id,
         messageID: actionID,
-        expectedConfigurationGeneration: actionConfigurationGeneration
+        expectedConfigurationGeneration: acceptedEpoch
       )
       guard actionConfigurationGeneration == configurationGeneration else {
         actionAwaitingGenerations.removeValue(forKey: actionID)
@@ -1167,13 +1169,15 @@ public enum HermesChatStoreError: LocalizedError, Sendable {
   case unsupportedAttachment(String)
   case invalidAttachmentSize
   case configurationChanged
+  case connectionChanged
 
   public var errorDescription: String? {
     switch self {
     case .invalidProfiles: "Hermes profile 配置无效。"
     case .unsupportedAttachment(let name): "暂不支持附件“\(name)”的文件类型。"
     case .invalidAttachmentSize: "附件必须是 10 MiB 以内的普通文件。"
-    case .configurationChanged: "Hermes 聊天密钥已更改，请重新发送。"
+    case .configurationChanged: "聊天配置已更新，请检查会话后重试。"
+    case .connectionChanged: "聊天连接已切换，请在连接恢复后重试。"
     }
   }
 }
