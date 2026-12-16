@@ -212,6 +212,17 @@ final class MyNotesUITests: XCTestCase {
     }
   }
 
+  func testConnectionDiagnostics() {
+    let app = XCUIApplication()
+    app.launchArguments = ["--preview"]
+    app.launch()
+    XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 10))
+    app.tabBars.buttons["设置"].tap()
+    app.buttons["settings.connection-diagnostics"].tap()
+    XCTAssertTrue(app.navigationBars["连接诊断"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["暂无连接记录"].exists)
+  }
+
   func testNativeAppearanceAndGraceSettings() {
     let app = XCUIApplication()
     app.launchArguments = ["--preview"]

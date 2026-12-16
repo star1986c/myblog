@@ -44,6 +44,13 @@ struct SettingsView: View {
       } header: { Text("聊天缓存") } footer: {
         Text("只影响这台 iPhone 的缓存，不删除云端消息。")
       }
+      Section("网络") {
+        NavigationLink {
+          ConnectionDiagnosticsView(log: model.diagnostics)
+        } label: {
+          Label("连接诊断", systemImage: "waveform.path.ecg")
+        }.accessibilityIdentifier("settings.connection-diagnostics")
+      }
       Section("聊天密钥") {
         ForEach(chat.profiles) { profile in
           Button { keyProfile = profile } label: {

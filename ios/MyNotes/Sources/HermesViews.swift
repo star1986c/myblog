@@ -83,8 +83,8 @@ struct ConversationsView: View {
     .listStyle(.insetGrouped)
     .navigationTitle("Hermes")
     .overlay { if chat.profiles.isEmpty && !chat.isRefreshing { ContentUnavailableView("暂无会话", systemImage: "bubble.left.and.bubble.right", description: Text("下拉刷新，从服务器加载已配置的 Hermes profiles。")) } }
-    .refreshable { await chat.refreshProfiles(); await chat.resumeTransport() }
-    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("重新连接", systemImage: "arrow.clockwise") { Task { await chat.resumeTransport() } } } }
+    .refreshable { await chat.refreshProfiles(); await chat.recoverMobileConnection() }
+    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("重新连接", systemImage: "arrow.clockwise") { Task { await chat.reconnect() } } } }
     .sheet(item: $keyProfile) { profile in ProfileKeyView(profile: profile) }
   }
   private func previewText(for profile: HermesChatProfile) -> String {
@@ -107,7 +107,7 @@ struct ConversationsView: View {
     switch chat.connectionState {
     case .connected: "已连接 · 端到端加密"
     case .connecting: "正在连接…"
-    case .disconnected: "连接已断开 · 可重新连接"
+    case .disconnected(let reason): reason == "网络不可用" ? "等待网络恢复" : "\(reason) · 自动重试中"
     case .idle: "尚未连接"
     }
   }
@@ -239,7 +239,7 @@ private struct ChatView: View {
             }
           }
           Button(selecting ? "取消选择" : "选择消息", systemImage: "checkmark.circle") { selecting.toggle(); selected = [] }
-          Button("重新连接", systemImage: "arrow.clockwise") { Task { await chat.resumeTransport() } }
+          Button("重新连接", systemImage: "arrow.clockwise") { Task { await chat.reconnect() } }
         } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("会话操作") }
       }
     }
@@ -410,7 +410,9 @@ private struct ChatView: View {
         }.frame(minWidth: 44, minHeight: 44).disabled(chat.isSending || chat.connectionState != .connected || (draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draft.files.isEmpty))
           .accessibilityLabel("发送消息").accessibilityIdentifier("chat.send")
       }
-      if chat.connectionState != .connected { Text("等待连接，草稿会保留在本次运行中").font(.caption).foregroundStyle(.secondary) }
+      if case .disconnected(let reason) = chat.connectionState {
+        Text(reason == "网络不可用" ? "等待网络恢复，草稿已保留" : "\(reason) · 正在重试，草稿已保留").font(.caption).foregroundStyle(.secondary)
+      } else if chat.connectionState != .connected { Text("等待连接，草稿会保留在本次运行中").font(.caption).foregroundStyle(.secondary) }
     }.padding(.horizontal, 8).padding(.vertical, 6).background(.ultraThinMaterial)
   }
   private var selectionBar: some View {
@@ -487,14 +489,20 @@ private struct CommandPicker: View {
   @State private var query = ""
   var body: some View {
     NavigationStack {
-      List(HermesCommandCatalog.search(query)) { command in
-        Button { choose(command) } label: {
-          VStack(alignment: .leading, spacing: 5) {
-            Text(command.usage).font(.system(.body, design: .monospaced)).foregroundStyle(MobileTheme.accent)
-            Text(command.description).font(.caption).foregroundStyle(Color.secondary)
-            if command.caution { Text("此命令可能修改远端状态").font(.caption2).foregroundStyle(.orange) }
+      List {
+        Section {
+          ForEach(HermesCommandCatalog.search(query)) { command in
+            Button { choose(command) } label: {
+              VStack(alignment: .leading, spacing: 5) {
+                Text(command.usage).font(.system(.body, design: .monospaced)).foregroundStyle(MobileTheme.accent)
+                Text(command.description).font(.caption).foregroundStyle(Color.secondary)
+                if command.caution { Text("此命令可能修改远端状态").font(.caption2).foregroundStyle(.orange) }
+              }
+            }.buttonStyle(.plain)
           }
-        }.buttonStyle(.plain)
+        } footer: {
+          Text("适用于 Hermes v1.0.0。选择后填入输入框，可用指令以 /help 回复为准。")
+        }
       }.searchable(text: $query, prompt: "搜索命令").navigationTitle("命令面板").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
     }

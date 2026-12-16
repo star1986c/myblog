@@ -38,7 +38,7 @@ final class MobileModel: ObservableObject {
   @Published var sessionBusy = false
   private var lifecycleTask: Task<Void, Never>?
   private let monitor = NWPathMonitor()
-  private var hasNetwork = false
+  let diagnostics: ConnectionDiagnostics
   private var phase: ScenePhase = .active
   private var started = false
   @Published private(set) var appLockEnabled: Bool
@@ -75,6 +75,10 @@ final class MobileModel: ObservableObject {
     notes = NotesStore(api: api, autoSaveDelay: .seconds(2))
     chat = HermesChatStore(api: api)
     #endif
+    let log = ConnectionDiagnostics(file: isPreview ? nil :
+      URL.cachesDirectory.appendingPathComponent("connection-diagnostics-v1.json"))
+    diagnostics = log
+    chat.onConnectionEvent = { [weak log] event in log?.record(event) }
     self.now = now
     self.authenticate = authenticate
     // UI previews must never alter the user's real privacy/appearance preferences.
@@ -106,19 +110,30 @@ final class MobileModel: ObservableObject {
   func start() async {
     guard !started else { return }
     started = true
-    if !isPreview { await notes.start() }
+    if !isPreview {
+      diagnostics.record("启动应用")
+      observeNetwork()
+      await notes.start()
+    }
     if notes.user != nil { await chat.start(); updateChatVisibility() }
     isStarting = false
-    guard !isPreview else { return }
+  }
+
+  private func observeNetwork() {
     monitor.pathUpdateHandler = { [weak self] path in
-      let available = path.status == .satisfied
+      let network = MobileNetwork(path)
       Task { @MainActor [weak self] in
         guard let self else { return }
-        let restored = available && !self.hasNetwork
-        self.hasNetwork = available
-        if restored && self.phase == .active && self.notes.user != nil {
-          self.reconnectAfterLifecycle()
+        let previous = self.diagnostics.network
+        guard previous != network else { return }
+        let recover = self.diagnostics.pathChanged(network)
+        // Initial online status is informational. Do not cancel the startup request.
+        if previous != nil || network == .offline {
+          await self.chat.mobilePathChanged(online: network != .offline)
         }
+        guard recover, self.diagnostics.network == network,
+              self.phase == .active, self.notes.user != nil else { return }
+        self.reconnectAfterLifecycle()
       }
     }
     monitor.start(queue: DispatchQueue(label: "MyNotes.network"))
@@ -126,10 +141,10 @@ final class MobileModel: ObservableObject {
 
   private func reconnectAfterLifecycle() {
     let previous = lifecycleTask
-    lifecycleTask = Task {
+    Task {
       await previous?.value
       guard phase == .active, notes.user != nil else { return }
-      await chat.resumeTransport()
+      await chat.recoverMobileConnection()
       updateChatVisibility()
     }
   }
@@ -185,6 +200,8 @@ final class MobileModel: ObservableObject {
     }
     updateChatVisibility()
     guard !isPreview else { return }
+    if next == .background { diagnostics.record("进入后台，暂停聊天连接") }
+    if next == .active { diagnostics.record("返回前台") }
     let previous = lifecycleTask
     lifecycleTask = Task {
       await previous?.value
@@ -198,10 +215,11 @@ final class MobileModel: ObservableObject {
         await notes.relock()
 
       } else if next == .active && phase == .active && notes.user != nil {
-        await chat.resumeTransport()
-        updateChatVisibility()
-        // Refresh only the list; don't replace the note currently being edited.
-        if tab != 1 { await notes.refresh() }
+        // Network work must not hold up a subsequent background suspension.
+        reconnectAfterLifecycle()
+        if tab != 1 {
+          Task { if phase == .active && notes.user != nil { await notes.refresh() } }
+        }
       }
     }
   }

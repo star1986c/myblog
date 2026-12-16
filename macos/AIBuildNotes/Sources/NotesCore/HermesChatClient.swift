@@ -65,6 +65,46 @@ public enum HermesChatClientEvent: Sendable {
   case disconnected(reason: String, configurationGeneration: Int)
 }
 
+#if os(iOS)
+/// Only controlled labels and numeric codes reach the mobile view and log.
+public enum MobileChatFailure {
+  public static func describe(_ error: Error) -> String {
+    if let status = (error as? NotesAPIError)?.status {
+      return http(status)
+    }
+    let e = error as NSError
+    guard e.domain == NSURLErrorDomain else {
+      return error is HermesChatCryptoError ? "消息校验失败" : "连接异常"
+    }
+    let label: String
+    switch URLError.Code(rawValue: e.code) {
+    case .cannotFindHost, .dnsLookupFailed: label = "DNS 解析失败"
+    case .notConnectedToInternet, .dataNotAllowed: label = "网络不可用"
+    case .cannotConnectToHost: label = "无法连接服务器"
+    case .networkConnectionLost: label = "网络连接中断"
+    case .timedOut: label = "连接超时"
+    case .secureConnectionFailed, .serverCertificateUntrusted: label = "TLS 验证失败"
+    case .cancelled: label = "连接取消"
+    default: label = "网络异常"
+    }
+    return "\(label)（\(e.code)）"
+  }
+
+  static func http(_ status: Int) -> String {
+    let label: String
+    switch status {
+    case 401: label = "登录或连接凭证失效"
+    case 403: label = "访问被拒绝"
+    case 429: label = "请求过于频繁"
+    case 520...530: label = "Cloudflare 网关异常"
+    case 500...599: label = "服务暂不可用"
+    default: label = "服务器响应异常"
+    }
+    return "\(label)（HTTP \(status)）"
+  }
+}
+#endif
+
 public actor HermesChatClient {
   public static let productionRelayURL = URL(
     string: "wss://h.superstar1014.qzz.io/api/hermes-chat/ws"
@@ -326,12 +366,37 @@ public actor HermesChatClient {
       self.socket = nil
       continuation.yield(
         .disconnected(
-          reason: Self.errorMessage(error),
+          reason: Self.receiveFailure(socket, error),
           configurationGeneration: profiles.values.first?.configurationGeneration ?? -1
         )
       )
     }
   }
+
+  private static func receiveFailure(_ task: URLSessionWebSocketTask, _ error: Error) -> String {
+    #if os(iOS)
+    if let status = (task.response as? HTTPURLResponse)?.statusCode, status >= 400 {
+      return MobileChatFailure.http(status)
+    }
+    if task.closeCode != .invalid { return "WebSocket 关闭（\(task.closeCode.rawValue)）" }
+    #endif
+    return errorMessage(error)
+  }
+
+  #if os(iOS)
+  /// A nil result means the socket was replaced while the probe was in flight.
+  func checkCurrentSocket() async -> Bool? {
+    guard let current = socket, ready, !closing else { return false }
+    let token = generation
+    do {
+      try await Self.sendPing(current)
+      return token == generation && current === socket ? true : nil
+    } catch {
+      guard token == generation, current === socket else { return nil }
+      return false
+    }
+  }
+  #endif
 
   private func pingLoop(socket: URLSessionWebSocketTask, generation: Int) async {
     while !Task.isCancelled, generation == self.generation {
@@ -341,7 +406,16 @@ public actor HermesChatClient {
         try await Self.sendPing(socket)
       } catch {
         if generation == self.generation, !closing {
+          #if os(iOS)
+          guard socket === self.socket else { return }
+          let token = profiles.values.first?.configurationGeneration ?? -1
+          self.generation += 1
+          closeCurrentSocket(reason: "Heartbeat failed")
+          continuation.yield(.disconnected(
+            reason: "心跳失败 · " + MobileChatFailure.describe(error), configurationGeneration: token))
+          #else
           socket.cancel(with: .goingAway, reason: nil)
+          #endif
         }
         return
       }
@@ -599,12 +673,22 @@ public actor HermesChatClient {
   /// delegate delivery cannot resume a checked continuation twice and crash the
   /// process.
   static func awaitSinglePingResult(
+    timeout: Duration = .seconds(6),
     _ start: (@escaping @Sendable (Error?) -> Void) -> Void
   ) async throws {
     try await withCheckedThrowingContinuation {
       (continuation: CheckedContinuation<Void, Error>) in
       let completion = PingCompletionGate(continuation: continuation)
+      #if os(iOS)
+      let watchdog = Task {
+        do { try await Task.sleep(for: timeout) } catch { return }
+        completion.resume(error: URLError(.timedOut))
+      }
+      #endif
       start { error in
+        #if os(iOS)
+        watchdog.cancel()
+        #endif
         completion.resume(error: error)
       }
     }
@@ -626,11 +710,15 @@ public actor HermesChatClient {
   }
 
   private static func errorMessage(_ error: Error) -> String {
+    #if os(iOS)
+    return MobileChatFailure.describe(error)
+    #else
     if let localized = error as? LocalizedError, let message = localized.errorDescription {
       return message
     }
     let value = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
     return value.isEmpty ? "Hermes WebSocket 已断开。" : value
+    #endif
   }
 
   private struct ProfileState: Sendable {

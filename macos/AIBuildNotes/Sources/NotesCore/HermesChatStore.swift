@@ -47,6 +47,21 @@ public final class HermesChatStore: ObservableObject {
   public private(set) var isTransportSuspended = false
   private var reconnectAttempt = 0
   private var configurationGeneration = 0
+  // Chat history belongs to a configuration. A replacement socket gets a
+  // separate epoch so its predecessor cannot invalidate a newer handshake.
+  #if os(iOS)
+  private var mobileEpoch = 0
+  private var mobileOnline = true
+  private var ticketTask: Task<HermesChatMultiplexTicket, Error>?
+  private var ticketDeadline: Task<Void, Never>?
+  private var activeMetrics: MobileTicketMetrics?
+  private var pendingMobileSync: [String: Int64] = [:]
+  private var healthProbeEpoch: Int?
+  public var onConnectionEvent: ((String) -> Void)?
+  private var acceptedEpoch: Int { mobileEpoch }
+  #else
+  private var acceptedEpoch: Int { configurationGeneration }
+  #endif
   private var recentRefreshProfileID: String?
   private var openingSync = HermesChatOpeningSync()
 
@@ -121,6 +136,10 @@ public final class HermesChatStore: ObservableObject {
   #endif
 
   deinit {
+    #if os(iOS)
+    ticketDeadline?.cancel()
+    ticketTask?.cancel()
+    #endif
     eventTask?.cancel()
     reconnectTask?.cancel()
     for task in awaitingTasks.values { task.cancel() }
@@ -172,6 +191,9 @@ public final class HermesChatStore: ObservableObject {
 
   public func stop() async {
     started = false
+    #if os(iOS)
+    retireMobileAttempt()
+    #endif
     configurationGeneration += 1
     clearTyping()
     cancelScheduledReconnect()
@@ -283,10 +305,95 @@ public final class HermesChatStore: ObservableObject {
     // in-memory resume cursor could skip a message never written to history.
     await flushPendingMessages()
     guard isTransportSuspended else { return }
+    #if os(iOS)
+    retireMobileAttempt()
+    #endif
     configurationGeneration += 1
     await client.disconnect()
     if isTransportSuspended { connectionState = .idle }
   }
+
+  #if os(iOS)
+  private func retireMobileAttempt() {
+    mobileEpoch += 1
+    ticketDeadline?.cancel()
+    ticketDeadline = nil
+    ticketTask?.cancel()
+    ticketTask = nil
+    activeMetrics = nil
+    pendingMobileSync = [:]
+  }
+
+  /// Only real path changes invalidate a live attempt. Repeated foreground events coalesce.
+  public func mobilePathChanged(online: Bool) async {
+    mobileOnline = online
+    guard started, !previewsOnly, !isTransportSuspended else { return }
+    let sync = pendingMobileSync
+    if let metrics = activeMetrics {
+      onConnectionEvent?("切换网络，取消旧请求 · " + metrics.summary())
+    }
+    retireMobileAttempt()
+    pendingMobileSync = sync
+    cancelScheduledReconnect()
+    reconnectAttempt = 0
+    clearTyping()
+    connectionState = !online && !configuredProfileIDs.isEmpty ? .disconnected("网络不可用") : .idle
+    await client.disconnect()
+  }
+
+  private func requestMobileTicket(_ ids: [String], epoch: Int) async throws -> HermesChatMultiplexTicket {
+    let metrics = MobileTicketMetrics()
+    activeMetrics = metrics
+    let task = Task { [api] in
+      try Task.checkCancellation()
+      return try await api.hermesChatMultiplexTicket(spaceIDs: ids, metrics: metrics)
+    }
+    ticketTask = task
+    // URLRequest.timeoutInterval is an inactivity limit. Cap the entire attempt too,
+    // including a possible wait for a shared session refresh.
+    ticketDeadline = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(MobileTicketMetrics.timeout)) } catch { return }
+      guard let self, self.mobileEpoch == epoch, self.ticketTask != nil else { return }
+      let ended = ContinuousClock.now
+      self.retireMobileAttempt()
+      self.handleDisconnect(reason: "连接凭证 · " + MobileChatFailure.describe(URLError(.timedOut)))
+      // URLSession can deliver final phase metrics just after task cancellation.
+      let retiredEpoch = self.mobileEpoch
+      Task { [weak self] in
+        try? await Task.sleep(for: .milliseconds(150))
+        guard let self, self.mobileEpoch == retiredEpoch else { return }
+        self.onConnectionEvent?(metrics.summary(ended: ended))
+      }
+    }
+    defer {
+      if mobileEpoch == epoch {
+        ticketDeadline?.cancel()
+        ticketDeadline = nil
+        ticketTask = nil
+        activeMetrics = nil
+        onConnectionEvent?(metrics.summary())
+      }
+    }
+    return try await task.value
+  }
+
+  public func recoverMobileConnection() async {
+    isTransportSuspended = false
+    guard started, !previewsOnly, mobileOnline, !configuredProfileIDs.isEmpty else { return }
+    let epoch = mobileEpoch
+    guard connectionState != .connecting, healthProbeEpoch != epoch else { return }
+    if connectionState == .connected {
+      healthProbeEpoch = epoch
+      defer { if healthProbeEpoch == epoch { healthProbeEpoch = nil } }
+      let healthy = await client.checkCurrentSocket()
+      guard epoch == mobileEpoch, !isTransportSuspended, started,
+            connectionState == .connected, let healthy else { return }
+      onConnectionEvent?(healthy ? "前台连接检查通过" : "连接检查失败，重新连接")
+      if healthy { return }
+    }
+    await reconnect()
+  }
+  #endif
 
   public func resumeTransport() async {
     isTransportSuspended = false
@@ -294,9 +401,16 @@ public final class HermesChatStore: ObservableObject {
   }
 
   public func reconnect() async {
+    #if os(iOS)
+    guard mobileOnline, connectionState != .connecting else { return }
+    #endif
     cancelScheduledReconnect()
     reconnectAttempt = 0
+    #if os(iOS)
+    await connectConfiguredProfiles(recentSyncSinceByProfile: pendingMobileSync)
+    #else
     await connectConfiguredProfiles()
+    #endif
   }
 
   public func refreshRecentMessages(days: Int? = nil, spaceID requestedSpaceID: String? = nil) async {
@@ -551,6 +665,9 @@ public final class HermesChatStore: ObservableObject {
   private func configureLocalProfilesAndConnect() async {
     clearTyping()
     cancelScheduledReconnect()
+    #if os(iOS)
+    retireMobileAttempt()
+    #endif
     configurationGeneration += 1
     let generation = configurationGeneration
     await client.disconnect()
@@ -602,11 +719,25 @@ public final class HermesChatStore: ObservableObject {
       connectionState = .idle
       return
     }
+    #if os(iOS)
+    retireMobileAttempt()
+    pendingMobileSync = recentSyncSinceByProfile
+    guard mobileOnline else {
+      connectionState = .disconnected("网络不可用")
+      return
+    }
+    onConnectionEvent?("申请聊天连接凭证")
+    #endif
+    let epoch = acceptedEpoch
     connectionState = .connecting
     do {
       let ids = profiles.map(\.id).filter(configuredProfileIDs.contains)
+      #if os(iOS)
+      let ticket = try await requestMobileTicket(ids, epoch: epoch)
+      #else
       let ticket = try await api.hermesChatMultiplexTicket(spaceIDs: ids)
-      guard generation == configurationGeneration, !isTransportSuspended else { return }
+      #endif
+      guard generation == configurationGeneration, epoch == acceptedEpoch, !isTransportSuspended, started else { return }
       let configurations = try ids.map { id in
         guard let crypto = cryptos[id] else { throw HermesChatCryptoError.invalidKey }
         let recentSince = recentSyncSinceByProfile[id] ?? openingSync.sinceMilliseconds(spaceID: id, lastSequence: lastSequences[id] ?? 0)
@@ -615,12 +746,20 @@ public final class HermesChatStore: ObservableObject {
           crypto: crypto,
           lastSequence: recentSince == nil ? (lastSequences[id] ?? 0) : 0,
           resumeSinceMilliseconds: recentSince,
-          configurationGeneration: generation
+          configurationGeneration: epoch
         )
       }
+      #if os(iOS)
+      onConnectionEvent?("开始 WebSocket 握手")
+      #endif
       await client.connect(ticket: ticket, profileConfigurations: configurations)
     } catch {
+      guard generation == configurationGeneration, epoch == acceptedEpoch else { return }
+      #if os(iOS)
+      handleDisconnect(reason: "连接凭证 · " + MobileChatFailure.describe(error))
+      #else
       handleDisconnect(reason: Self.message(error))
+      #endif
     }
   }
 
@@ -628,11 +767,16 @@ public final class HermesChatStore: ObservableObject {
     guard started, !isTransportSuspended else { return }
     switch event {
     case .ready(let eventGeneration):
-      guard eventGeneration == configurationGeneration else { return }
+      guard eventGeneration == acceptedEpoch else { return }
+      #if os(iOS)
+      cancelScheduledReconnect()
+      pendingMobileSync = [:]
+      onConnectionEvent?("聊天已连接")
+      #endif
       reconnectAttempt = 0
       connectionState = .connected
     case .message(let spaceID, let message, let eventGeneration):
-      guard eventGeneration == configurationGeneration else { return }
+      guard eventGeneration == acceptedEpoch else { return }
       lastSequences[spaceID] = max(lastSequences[spaceID] ?? 0, message.sequence)
       let countUnread = message.isAgent && message.replaceSequence == 0
         && (!applicationActive || selectedProfileID != spaceID)
@@ -640,14 +784,14 @@ public final class HermesChatStore: ObservableObject {
         message,
         spaceID: spaceID,
         countUnread: countUnread,
-        configurationGeneration: eventGeneration
+        configurationGeneration: configurationGeneration
       )
       if message.isAgent {
         cancelAwaiting(spaceID)
         cancelTyping(spaceID)
       }
     case .acknowledged(let spaceID, let messageID, let sequence, let eventGeneration):
-      guard eventGeneration == configurationGeneration else { return }
+      guard eventGeneration == acceptedEpoch else { return }
       if let index = messagesByProfile[spaceID]?.firstIndex(where: { $0.id == messageID }) {
         messagesByProfile[spaceID]?[index].sequence = sequence
       }
@@ -656,23 +800,23 @@ public final class HermesChatStore: ObservableObject {
         _ = await history.acknowledge(messageID: messageID, sequence: sequence)
       }
     case .replayPage(let spaceID, let transportGeneration, let eventGeneration):
-      guard eventGeneration == configurationGeneration else { return }
+      guard eventGeneration == acceptedEpoch else { return }
       messageFlushTask?.cancel()
       messageFlushTask = nil
       await flushPendingMessages()
-      guard eventGeneration == configurationGeneration, !isTransportSuspended else { return }
+      guard eventGeneration == acceptedEpoch, !isTransportSuspended else { return }
       await client.continueReplay(spaceID: spaceID, transportGeneration: transportGeneration)
     case .resumed(let spaceID, let latestSequence, let eventGeneration):
-      guard eventGeneration == configurationGeneration else { return }
+      guard eventGeneration == acceptedEpoch else { return }
       messageFlushTask?.cancel()
       messageFlushTask = nil
       await flushPendingMessages()
-      guard eventGeneration == configurationGeneration else { return }
+      guard eventGeneration == acceptedEpoch else { return }
       lastSequences[spaceID] = max(lastSequences[spaceID] ?? 0, latestSequence)
       if let history = histories[spaceID] {
         _ = await history.advanceCheckpoint(to: latestSequence)
       }
-      guard eventGeneration == configurationGeneration else { return }
+      guard eventGeneration == acceptedEpoch else { return }
       if recentRefreshProfileID == spaceID {
         recentRefreshProfileID = nil
         isRefreshingMessages = false
@@ -684,7 +828,7 @@ public final class HermesChatStore: ObservableObject {
       let delivered,
       let eventGeneration
     ):
-      guard eventGeneration == configurationGeneration else { return }
+      guard eventGeneration == acceptedEpoch else { return }
       let pending = actionAwaitingGenerations.removeValue(forKey: actionID)
       if !delivered, let pending, pending.spaceID == spaceID,
         cancelAwaiting(spaceID, generation: pending.generation)
@@ -693,7 +837,7 @@ public final class HermesChatStore: ObservableObject {
         errorMessage = "Hermes Agent 当前未连接，操作没有执行。"
       }
     case .typing(let spaceID, let active, let terminal, let eventGeneration):
-      guard eventGeneration == configurationGeneration else { return }
+      guard eventGeneration == acceptedEpoch else { return }
       if active {
         markTyping(spaceID)
       } else {
@@ -701,10 +845,10 @@ public final class HermesChatStore: ObservableObject {
         if terminal { cancelAwaiting(spaceID) }
       }
     case .profileError(_, let reason, let eventGeneration):
-      guard eventGeneration == configurationGeneration else { return }
+      guard eventGeneration == acceptedEpoch else { return }
       errorMessage = reason
     case .disconnected(let reason, let eventGeneration):
-      guard eventGeneration == configurationGeneration else { return }
+      guard eventGeneration == acceptedEpoch else { return }
       handleDisconnect(reason: reason)
     }
   }
@@ -878,6 +1022,12 @@ public final class HermesChatStore: ObservableObject {
     typingProfiles = []
   }
 
+  #if os(iOS)
+  static func mobileRetryDelay(_ attempt: Int) -> Double {
+    attempt == 0 ? 0.5 : min(45, pow(2, Double(min(6, attempt))))
+  }
+  #endif
+
   private func handleDisconnect(reason: String) {
     guard started, !isTransportSuspended else { return }
     clearTyping()
@@ -885,10 +1035,21 @@ public final class HermesChatStore: ObservableObject {
     recentRefreshProfileID = nil
     isRefreshingMessages = false
     cancelScheduledReconnect()
+    #if os(iOS)
+    pendingMobileSync = [:]
+    guard mobileOnline else { return }
+    let base = Self.mobileRetryDelay(reconnectAttempt)
+    #else
     let exponent = min(reconnectAttempt, 4)
     let base = min(45.0, 2.0 * pow(2.0, Double(exponent)))
+    #endif
     let jitter = Double.random(in: 0...(base / 4))
     reconnectAttempt += 1
+    #if os(iOS)
+    let epoch = mobileEpoch
+    let delay = Int(((base + jitter) * 1000).rounded())
+    onConnectionEvent?("\(reason) · \(delay) 毫秒后重试")
+    #endif
     reconnectTask = Task { [weak self] in
       do {
         try await Task.sleep(for: .seconds(base + jitter))
@@ -896,6 +1057,9 @@ public final class HermesChatStore: ObservableObject {
         return
       }
       guard !Task.isCancelled else { return }
+      #if os(iOS)
+      guard self?.mobileEpoch == epoch else { return }
+      #endif
       await self?.runScheduledReconnect()
     }
   }

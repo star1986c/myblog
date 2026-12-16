@@ -357,12 +357,14 @@ public actor NotesAPIClient {
   }
 
   public func hermesChatMultiplexTicket(
-    spaceIDs: [String]
+    spaceIDs: [String],
+    metrics: (any URLSessionTaskDelegate)? = nil
   ) async throws -> HermesChatMultiplexTicket {
     try await request(
       method: "POST",
       path: "api/admin/hermes-chat/multiplex-ticket",
-      body: try JSONEncoder().encode(HermesChatMultiplexTicketRequest(spaceIds: spaceIDs))
+      body: try JSONEncoder().encode(HermesChatMultiplexTicketRequest(spaceIds: spaceIDs)),
+      metrics: metrics
     )
   }
 
@@ -495,7 +497,8 @@ public actor NotesAPIClient {
     method: String = "GET",
     path: String,
     body: Data? = nil,
-    revision: Int? = nil
+    revision: Int? = nil,
+    metrics: (any URLSessionTaskDelegate)? = nil
   ) async throws -> Response {
     guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
       throw NotesAPIError.invalidResponse
@@ -505,6 +508,11 @@ public actor NotesAPIClient {
     request.httpBody = body
     request.cachePolicy = .reloadIgnoringLocalCacheData
     request.timeoutInterval = 25
+    #if os(iOS)
+    if path == "api/admin/hermes-chat/multiplex-ticket" {
+      request.timeoutInterval = MobileTicketMetrics.timeout
+    }
+    #endif
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue("1", forHTTPHeaderField: "X-Attachment-Support")
     if body != nil {
@@ -520,7 +528,7 @@ public actor NotesAPIClient {
     if path == "api/auth/logout", let token = deviceTokens.load() {
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     }
-    let (data, urlResponse) = try await authenticatedData(for: request)
+    let (data, urlResponse) = try await authenticatedData(for: request, metrics: metrics)
     _ = try validate(response: urlResponse, data: data, path: path)
     do {
       return try JSONDecoder().decode(Response.self, from: data)
@@ -558,9 +566,11 @@ public actor NotesAPIClient {
   }
 
   // Only retry explicit authentication failures, never ambiguous network/write failures.
-  private func authenticatedData(for original: URLRequest) async throws -> (Data, URLResponse) {
+  private func authenticatedData(
+    for original: URLRequest, metrics: (any URLSessionTaskDelegate)? = nil
+  ) async throws -> (Data, URLResponse) {
     let generation = sessionGeneration
-    let result = try await session.data(for: original)
+    let result = try await session.data(for: original, delegate: metrics)
     let status = (result.1 as? HTTPURLResponse)?.statusCode
     let staleCSRF = status == 403
       && (try? JSONDecoder().decode(ErrorResponse.self, from: result.0).error) == "Invalid CSRF token."
@@ -575,7 +585,9 @@ public actor NotesAPIClient {
     if !["GET", "HEAD"].contains(retry.httpMethod ?? "GET") {
       retry.setValue(csrfToken, forHTTPHeaderField: "X-CSRF-Token")
     }
-    return try await session.data(for: retry)
+    // Another request may still need the shared refresh even if this ticket was cancelled.
+    if metrics != nil { try Task.checkCancellation() }
+    return try await session.data(for: retry, delegate: metrics)
   }
 
   private func validate(response: URLResponse, data: Data, path: String) throws -> HTTPURLResponse {
@@ -655,3 +667,41 @@ private struct HermesChatDeleteRequest: Codable {
 private struct HermesChatCleanupRequest: Codable { let spaceId: String }
 private struct OKResponse: Codable { let ok: Bool }
 private struct ErrorResponse: Codable { let error: String }
+
+#if os(iOS)
+/// Keep only durations and status codes. Never retain the request, response or headers.
+final class MobileTicketMetrics: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  static let timeout: TimeInterval = 8
+  private let lock = NSLock()
+  private let started = ContinuousClock.now
+  private var measurements: [String] = []
+
+  static func duration(_ start: Date?, _ end: Date?) -> String {
+    guard let start else { return "—" }
+    guard let end else { return "未完成" }
+    return "\(Int(max(0, end.timeIntervalSince(start) * 1000).rounded()))ms"
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask,
+                  didFinishCollecting metrics: URLSessionTaskMetrics) {
+    let values = metrics.transactionMetrics.map { t in
+      let proto = t.networkProtocolName
+      let connection = t.isReusedConnection ? "复用连接" : "新连接"
+      let status = (t.response as? HTTPURLResponse).map { "HTTP \($0.statusCode)" } ?? "未收到状态码"
+      let dns = Self.duration(t.domainLookupStartDate, t.domainLookupEndDate)
+      let transport = proto == "h3" ? "QUIC" : (proto == "h2" || proto == "http/1.1" ? "TCP" : "建连")
+      let connect = Self.duration(t.connectStartDate, t.secureConnectionStartDate ?? t.connectEndDate)
+      let tls = Self.duration(t.secureConnectionStartDate, t.secureConnectionEndDate)
+      let firstByte = Self.duration(t.requestEndDate, t.responseStartDate)
+      return "\(connection) · \(status) · DNS \(dns) · \(transport) \(connect) · TLS \(tls) · 等首字节 \(firstByte)"
+    }
+    lock.withLock { measurements.append(contentsOf: values) }
+  }
+
+  func summary(ended: ContinuousClock.Instant = .now) -> String {
+    let ms = started.duration(to: ended) / Duration.milliseconds(1)
+    let details = lock.withLock { measurements.suffix(2).joined(separator: " / ") }
+    return "凭证耗时 \(Int(ms.rounded()))ms · " + (details.isEmpty ? "无分段数据" : details)
+  }
+}
+#endif
