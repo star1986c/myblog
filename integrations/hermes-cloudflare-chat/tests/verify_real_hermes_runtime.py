@@ -510,7 +510,15 @@ print(json.dumps({"acquired": acquired, "key": instance._lock_key}))
         from gateway.config import GatewayConfig
         from gateway.run import GatewayRunner
         from gateway.session_authority import initialize_session_authority
-        from hermes_state_runtime import list_session_admissions
+        try:
+            from hermes_state_runtime import list_session_admissions
+            from hermes_state_registry import close_all_under
+        except ModuleNotFoundError as exc:
+            if exc.name != "hermes_state_runtime":
+                raise
+            # Hermes 0.23.3 moved the authority store to typed repositories.
+            from persistence_assembly import close_stores_under as close_all_under
+            list_session_admissions = None
         import gateway.session_finite as finite
 
         adapter = self.load()
@@ -526,10 +534,16 @@ print(json.dumps({"acquired": acquired, "key": instance._lock_key}))
         gate, started = asyncio.Event(), asyncio.Event()
         seen = []
 
+        def admissions(session_id):
+            if list_session_admissions is not None:
+                return list_session_admissions(authority.db, session_id=session_id, pending_only=False)
+            return [{"payload": dict(row.payload), "status": row.status}
+                for row in authority.persistence.admissions.list(session_id=session_id, pending_only=False)]
+
         def statuses():
             return {row["payload"]["text"]: row["status"]
                 for sid in authority.sessions
-                for row in list_session_admissions(authority.db, session_id=sid, pending_only=False)}
+                for row in admissions(sid)}
 
         async def produce(owner, ref, row):
             text = row["payload"]["text"]
@@ -555,7 +569,7 @@ print(json.dumps({"acquired": acquired, "key": instance._lock_key}))
                 self.assertEqual(seen, ["canonical-first", "canonical-second"])
                 self.assertFalse(adapter._pending_acks)
                 for session_id in authority.sessions:
-                    rows = list_session_admissions(authority.db, session_id=session_id, pending_only=False)
+                    rows = admissions(session_id)
                     self.assertEqual(len(rows), 2)
                     for row in rows:
                         self.assertNotIn("_cloudflare_chat_typing_epoch", json.dumps(row["payload"]))
@@ -567,7 +581,6 @@ print(json.dumps({"acquired": acquired, "key": instance._lock_key}))
             if drains:
                 await asyncio.gather(*drains, return_exceptions=True)
             runner.close_all_session_db_handles()
-            from hermes_state_registry import close_all_under
             close_all_under(self.home)
 
 

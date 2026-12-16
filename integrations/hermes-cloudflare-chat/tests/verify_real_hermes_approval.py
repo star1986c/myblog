@@ -31,10 +31,21 @@ class Context:
         platform_registry.register(PlatformEntry(**kwargs))
 
 
+def approval_entry_type():
+    """Resolve the real queue-entry class across the v0.23.6 package move."""
+    try:
+        from tools.approval_gateway_wait import _ApprovalEntry
+    except ModuleNotFoundError as exc:
+        if exc.name != "tools.approval_gateway_wait":
+            raise
+        from approval.gateway_wait import _ApprovalEntry
+    return _ApprovalEntry
+
+
 async def check_request_bindings(instance, frames, profile):
     """Real queues/resolvers and encrypted clicks; no command or model runs."""
     from tools import approval
-    from tools.approval_gateway_wait import _ApprovalEntry
+    _ApprovalEntry = approval_entry_type()
 
     key = f"approval-binding:{profile}"
     passed = []
@@ -151,7 +162,7 @@ async def check_profile(profile, root):
     })
     # Import after installing the temporary home: approval loads its allowlist at import time.
     from tools import approval
-    from tools.approval_gateway_wait import _ApprovalEntry
+    _ApprovalEntry = approval_entry_type()
 
     instance = plugin.CloudflareChatAdapter(PlatformConfig(enabled=True))
     frames = []

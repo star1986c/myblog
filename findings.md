@@ -165,3 +165,23 @@
 
 - 最终深色提示：语义 secondary 在此输入框切换外观后仍偏暗，改为由 colorScheme 显式选择颜色，最终截图确认修复。正文与聊天配色保持原样。
 - 最终截图对照覆盖 9 基线状态 + 3 补充状态，保留所有中间失败证据；报告区分实际截图验证与代码审查，未宣称全无障碍通过。
+# 2026-11-18：v0.23.2 兼容检查
+
+- 最终结论：本机兼容检查通过，可以安排 Hermes 升级；插件、Worker、App 均无需本次适配修改。源码/ZIP 原生校验各 15/15，协议 19/19，流式专项 3/3，两 profile 数据库迁移通过。
+- 报告：docs/hermes-cloudflare-chat-v0.23.2-compatibility.md；证据：output/hermes-v0.23.2-audit/。仍须 NAS/Linux、真实模型、Cloudflare/R2 与推送现场验收。
+
+- 原始六文件插件未修改：93 单测、15 真实运行、38 常规审批和 14 请求关联场景全部通过；原生校验通过但仍提示私有 API 与 in_process 限制。
+- 全量官方归档已下载，26,190 个普通文件均与解包源码逐字节核对。仅额外生成官方 install-stamp.json，未修改上游运行源码。
+- 使用官方 uv.lock frozen 安装 core 依赖，不使用全局 Python 环境或生产密钥。
+
+- 当前源码插件 0.3.12，要求 Hermes >=0.22.6；现有真实运行/审批回归脚本可复用。
+- 固定目标官方 tag v0.23.2，commit ae2a81ccc00e9b7c06301523e5bb09608397149c；此前仅完成关键接口静态检查。
+- 既有验证环境已不在 /private/tmp；系统 Python 3.15 不适用目标项目，需要独立 3.14。
+# 2026-11-20：v0.23.3 兼容检查
+
+- 上游主要变化为持久化接口重构与缓存/上下文生命周期调整；v0.23.2 的通过结果不替代新版本运行验证。
+- 旧版隔离源码与 venv 仍在，可用于数据库造数对照；目标版另建 venv 并 frozen 安装。
+
+- 最终结论：现有 0.3.12 插件本机隔离兼容 v0.23.3。93 单测、15 运行、52 审批、3 流式、源码/ZIP 各 15 准入、19 Node 均通过；v0.23.0 / v0.23.2 各两个 profile 数据库通过历史、FTS、完整性及续写检查。
+- 唯一适配位于验证脚本：旧 hermes_state_runtime 被移除，新版改读 authority.persistence.admissions 并按新接口关闭句柄；原断言不变，回归 v0.23.2 的 15 项也通过。
+- 插件发布文件及 ZIP 哈希未变；Worker/App 无需本次修改。继续 in_process；NAS/Linux、真实模型、Cloudflare/R2 与推送不在本机验证范围。详见 docs/hermes-cloudflare-chat-v0.23.3-compatibility.md。

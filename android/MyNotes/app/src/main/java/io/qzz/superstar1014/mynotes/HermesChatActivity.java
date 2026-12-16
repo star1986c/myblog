@@ -1103,8 +1103,8 @@ public final class HermesChatActivity extends Activity implements HermesChatConn
     root.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
 
     TextView sourceNote = text(
-      "内置目录按 Hermes 官方“消息平台指令”整理；当前 NAS 版本、已安装 skills "
-        + "和 quick_commands 以 /commands 的回复为准。",
+      "内置目录适用于 Hermes v1.0.0；当前 NAS 版本、已安装 skills "
+        + "等可用指令以 /help 的回复为准。",
       12,
       R.color.text_secondary
     );

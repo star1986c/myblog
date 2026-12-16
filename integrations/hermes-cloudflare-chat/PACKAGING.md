@@ -16,3 +16,23 @@ python3 scripts/package-hermes-cloudflare-chat.py
 - 后续如需增加发布文件，显式更新脚本白名单。ZIP/校验文件留在忽略的 `output/`，源码和发布说明可提交。
 
 旧版本历史中的 tar.gz 是此前交付记录，后续默认不再生成或交付该格式。
+
+## Hermes v1.0.0 同步更新
+
+Cloudflare Chat 保持 **0.3.12**，六个发布文件和依赖范围无需修改，ZIP 内容不变。
+Android 2.26 (37)、iOS 0.1.9 (10) 更新消息指令目录；Swift 共享目录也供 macOS 使用。
+Worker 协议不变，不需要配套部署。先将 NAS Hermes 升到 v1.0.0，再使用新版菜单。
+
+回归脚本 `tests/verify_real_hermes_commands.py` 编译实际 Android 指令目录，核对 Swift
+目录、别名、快捷操作与真实 Hermes 注册表，并验证 goal、loop、mute 参数语义。
+需要 JDK 17+ 和已安装依赖的固定 Hermes v1.0.0 checkout；不要与使用 stub 的
+`test_*.py` 单元测试在同一 Python 进程运行。沿用 runtime、approval 独立进程检查。
+
+```sh
+# 替换为隔离 checkout/venv；HERMES_HOME 使用空临时目录，不要指向生产 profile。
+HERMES_HOME=/private/tmp/hermes-command-check \
+PYTHONPATH=/path/to/hermes-v1.0.0 \
+/path/to/venv/bin/python integrations/hermes-cloudflare-chat/tests/verify_real_hermes_commands.py
+```
+
+交付与验证范围见 [v1.0.0 同步更新记录](../../docs/hermes-v1.0.0-client-update.md)。

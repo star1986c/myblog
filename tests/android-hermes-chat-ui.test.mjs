@@ -446,7 +446,7 @@ test("Hermes chat offers official messaging command autocomplete and guided quic
 
   assert.match(activity, /updateCommandSuggestions\(s\.toString\(\)\)/);
   assert.match(activity, /HermesCommandCatalog\.suggestions\(value, 6\)/);
-  assert.match(activity, /打开 Hermes 快捷指令/);
+  assert.match(activity, /composerTool\(R\.drawable\.ic_command, "指令"\)/);
   assert.match(activity, /选择后只会填入输入框，不会自动执行/);
   assert.match(activity, /insertCommand\(action\.commandWith\(value\), command\.caution\)/);
   assert.doesNotMatch(
@@ -458,15 +458,15 @@ test("Hermes chat offers official messaging command autocomplete and guided quic
   );
 
   for (const command of [
-    "help", "commands", "status", "model", "sessions", "stop", "new", "reset",
-    "background", "queue", "steer", "goal", "context", "usage", "egress",
+    "help", "status", "model", "resume", "stop", "new", "reset",
+    "bg", "queue", "steer", "goal", "loop", "mute", "reload", "platforms", "context", "usage",
     "debug", "update", "restart",
   ]) {
     assert.match(catalog, new RegExp("command\\(\\\"" + command + "\\\""));
   }
   assert.match(catalog, /provider:model 或模型别名/);
-  assert.match(activity, /当前 NAS 版本[\s\S]*以 \/commands 的回复为准/);
-  for (const cliOnly of ["quit", "clear", "tools", "browser", "config", "plugins"]) {
+  assert.match(activity, /当前 NAS 版本[\s\S]*以 \/help 的回复为准/);
+  for (const cliOnly of ["quit", "clear", "tools", "browser", "config", "plugins", "mcp"]) {
     assert.doesNotMatch(catalog, new RegExp("command\\(\\\"" + cliOnly + "\\\""));
   }
 });

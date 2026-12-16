@@ -104,7 +104,7 @@ Mac 登录成功后会自动记住本机，设备令牌保存在本机钥匙串�
 
 ### iPhone（个人版）
 
-用 Xcode 打开 `ios/MyNotes/MyNotes.xcodeproj`，选择 `MyNotes` scheme。主要笔记、Hermes、媒体与保护功能已接入；免费账号安装、与安卓的差异及验证边界见 [iPhone 使用说明](ios/MyNotes/README.md)。当前尚未真机安装，不需要部署后端。
+用 Xcode 打开 `ios/MyNotes/MyNotes.xcodeproj`，选择 `MyNotes` scheme。主要笔记、Hermes、媒体与保护功能已接入；免费账号安装、与安卓的差异及验证边界见 [iPhone 使用说明](ios/MyNotes/README.md)。2026-12-09 已通过 Wi-Fi 覆盖安装 0.1.9 (10)，续签固定副本和状态已同步；详见 [安装记录](docs/ios-manual-renewal.md)。本次不需要部署后端。
 
 ### Android
 
@@ -118,6 +118,8 @@ APK 输出到 `android/MyNotes/app/build/outputs/apk/debug/app-debug.apk`。本�
 ```bash
 export ANDROID_HOME=/Users/star/Library/Android/sdk
 ```
+
+Android 2.26（37）同步 Hermes v1.0.0 指令目录，修正旧命令及周期任务、子目标参数，增加 `/mute`；APK 已构建，尚未安装手机。iOS 0.1.9（10）同步共享目录；Cloudflare Chat 继续使用 0.3.12，Worker 无需更新。见 [同步更新记录](docs/hermes-v1.0.0-client-update.md)。
 
 Android 2.25（36）新增 Hermes 对话内录音：点击“录音”，完成后可试听、移除或添加文字说明，点击发送后按音频附件加密上传。单段最长 5 分钟；取消或录音中离开页面会丢弃当前录音。发送失败可保留草稿重试。普通屏、窄屏与大字体下的工具栏和语音草稿布局已做模拟器检查，真实麦克风音质及 NAS 端到端处理仍需实机验证。
 

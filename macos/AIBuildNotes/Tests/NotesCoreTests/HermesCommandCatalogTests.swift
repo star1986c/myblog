@@ -3,22 +3,26 @@ import Testing
 
 @testable import NotesCore
 
-@Test("macOS exposes the same Hermes command names as Android")
+@Test("iOS and macOS expose the same Hermes v1.0.0 command names as Android")
 func hermesCommandCatalogMatchesAndroidBaseline() {
   let expected = [
-    "help", "commands", "status", "model", "sessions", "stop", "new", "reset",
-    "retry", "undo", "title", "resume", "compress", "branch", "background", "queue",
-    "steer", "agents", "context", "personality", "fast", "reasoning", "footer",
-    "codex-runtime", "goal", "subgoal", "heartbeat", "suggestions", "curator",
-    "blueprint", "usage", "whoami", "insights", "egress", "diff", "rollback",
-    "reload-mcp", "reload-skills", "platform", "debug", "update", "restart", "approve",
-    "deny", "yolo",
+    "help", "status", "model", "stop", "new", "reset", "retry", "undo", "title",
+    "resume", "compress", "branch", "bg", "queue", "steer", "agents",
+    "context", "personality", "fast", "reasoning", "footer", "goal", "loop",
+    "suggestions", "curator", "blueprint", "usage", "whoami", "insights", "diff",
+    "rollback", "reload", "platforms", "mute", "debug", "update", "restart",
+    "approve", "deny", "yolo",
   ]
 
   #expect(HermesCommandCatalog.all.map(\.name) == expected)
   #expect(HermesCommandCatalog.featured.map(\.name).contains("reset"))
   #expect(HermesCommandCatalog.suggestions(for: "/res").first?.name == "reset")
   #expect(HermesCommandCatalog.suggestions(for: "普通消息").isEmpty)
+  #expect(HermesCommandCatalog.suggestions(for: "/reload").map(\.invocation) == ["/reload"])
+  #expect(HermesCommandCatalog.suggestions(for: "/fork").first?.invocation == "/branch")
+  #expect(HermesCommandCatalog.search("验收条件").first?.invocation == "/goal")
+  #expect(HermesCommandCatalog.all.first { $0.name == "model" }?.usage.contains("--runtime") == true)
+  #expect(HermesCommandCatalog.all.first { $0.name == "mute" }?.caution == true)
 }
 
 @Test("macOS supports the complete Android Hermes attachment extension baseline")
