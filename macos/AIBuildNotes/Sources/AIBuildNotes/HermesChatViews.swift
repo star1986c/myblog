@@ -98,6 +98,9 @@ struct HermesConversationsView: View {
       HermesConnectionFooter()
     }
     .background(Color(nsColor: .controlBackgroundColor))
+    .task {
+      await Task.detached(priority: .utility) { HermesTemporaryAttachmentFiles.cleanupExpired() }.value
+    }
     .sheet(isPresented: $showsSettings) {
       HermesProfileSettingsSheet(initialProfileID: store.selectedProfileID)
         .environmentObject(store)
@@ -239,6 +242,8 @@ struct HermesChatView: View {
   @State private var pendingDelete: [HermesChatMessage] = []
   @State private var expandedMessageCount = 0
   @State private var expandedSearchResultCount = 0
+  @State private var layoutCount = 0
+  @State private var pendingBottomDistance: CGFloat?
   @State private var composerFocused = false
 
   private var profile: HermesChatProfile? { store.selectedProfile }
@@ -320,9 +325,6 @@ struct HermesChatView: View {
     }
     .onChange(of: searchText) { _, _ in
       expandedSearchResultCount = 0
-    }
-    .onAppear {
-      HermesTemporaryAttachmentFiles.cleanupExpired()
     }
   }
 
@@ -432,7 +434,11 @@ struct HermesChatView: View {
   }
 
   private func messageTimeline(_ profile: HermesChatProfile, window: HermesMessageWindow) -> some View {
-    ScrollViewReader { proxy in
+    let rows = hasSearchQuery || expandedMessageCount > 0
+      ? window.visibleMessages : window.rowsForLayout(minimumCount: layoutCount)
+    let laidOut = rows.count
+    let target = window.visibleMessages.count
+    return ScrollViewReader { proxy in
       ScrollView {
         // The explicit message window bounds this stack. Measuring its real heights
         // avoids lazy estimated offsets leaving a blank viewport after profile changes.
@@ -455,7 +461,7 @@ struct HermesChatView: View {
             }
             .frame(minHeight: 260)
           } else {
-            if window.hiddenCount > 0 {
+            if laidOut == target && window.hiddenCount > 0 {
               Button {
                 if hasSearchQuery {
                   expandedSearchResultCount = window.countAfterLoadingEarlier()
@@ -475,7 +481,7 @@ struct HermesChatView: View {
               .foregroundStyle(.secondary)
               .padding(.bottom, 4)
             }
-            ForEach(window.visibleMessages) { message in
+            ForEach(rows) { message in
               HermesMessageRow(
                 message: message,
                 spaceID: profile.id,
@@ -500,6 +506,23 @@ struct HermesChatView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
+        .id("hermes-timeline")
+        .onGeometryChange(for: HermesTimelineViewport?.self) { geometry in
+          guard let viewport = geometry.bounds(of: .scrollView), viewport.height > 0 else { return nil }
+          return HermesTimelineViewport(
+            contentHeight: geometry.size.height, viewport: viewport, hasEarlierRows: laidOut < target
+          )
+        } action: { viewport in
+          guard let viewport else { return }
+          if let distance = pendingBottomDistance {
+            pendingBottomDistance = nil
+            let anchor = UnitPoint(x: 0.5, y: viewport.anchorY(preserving: distance))
+            proxy.scrollTo("hermes-timeline", anchor: anchor)
+          } else if let distance = viewport.distanceToBottom {
+            if distance > 0 { pendingBottomDistance = distance }
+            layoutCount = window.nextLayoutCount(after: laidOut)
+          }
+        }
       }
       // Let the scroll view establish its initial position during layout.
       // Avoid an extra imperative scroll while selectable text is being laid out.

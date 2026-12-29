@@ -15,7 +15,10 @@ test("macOS bounds normal and local-search message rendering with explicit load-
   assert.match(source, /expandedMessageCount = window\.countAfterLoadingEarlier\(\)/);
   assert.match(source, /expandedSearchResultCount = window\.countAfterLoadingEarlier\(\)/);
   assert.match(source, /\.onChange\(of: searchText\) \{ _, _ in\s*expandedSearchResultCount = 0/);
-  assert.match(source, /ForEach\(window\.visibleMessages\)/);
+  assert.match(source, /window\.rowsForLayout\(minimumCount: layoutCount\)/);
+  assert.match(source, /ForEach\(rows\)/);
+  assert.match(source, /laidOut == target && window\.hiddenCount > 0/);
+  assert.match(source, /layoutCount = window\.nextLayoutCount\(after: laidOut\)/);
   assert.match(source, /加载更早的本地消息/);
   assert.match(source, /加载更早的搜索结果/);
 });

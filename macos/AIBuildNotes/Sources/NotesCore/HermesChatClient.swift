@@ -220,7 +220,7 @@ public actor HermesChatClient {
     #if os(iOS)
       request.setValue("My-Notes-iOS/0.1", forHTTPHeaderField: "User-Agent")
     #else
-      request.setValue("My-Notes-macOS/1.18", forHTTPHeaderField: "User-Agent")
+      request.setValue("My-Notes-macOS/1.19", forHTTPHeaderField: "User-Agent")
     #endif
     let task = session.webSocketTask(with: request)
     socket = task

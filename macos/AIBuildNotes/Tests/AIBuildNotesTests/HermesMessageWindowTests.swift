@@ -1,3 +1,4 @@
+import Foundation
 import NotesCore
 import Testing
 
@@ -67,6 +68,55 @@ struct HermesMessageWindowTests {
     let window = HermesMessageWindow(history, expandedCount: expanded)
     #expect(window.visibleMessages.elementsEqual(history.suffix(160)))
     #expect(window.visibleMessages.last?.text == history.last?.text)
+  }
+
+  @Test func measuredRowsGrowToTheOriginalPageWithoutSkippingMessages() {
+    for text in ["短消息", String(repeating: "- 列表\n", count: 24)] {
+      let history = messages(Array(repeating: text, count: 150))
+      let page = HermesMessageWindow(history)
+      var rows = page.rowsForLayout(minimumCount: 0)
+      #expect(rows.count < page.visibleMessages.count)
+      #expect(rows.count <= 16)
+      #expect(rows.last == history.last)
+      while rows.count < page.visibleMessages.count {
+        let next = page.nextLayoutCount(after: rows.count)
+        guard next > rows.count else {
+          Issue.record("Loading earlier rows stopped before reaching the page boundary")
+          return
+        }
+        #expect(next - rows.count <= 12)
+        rows = page.rowsForLayout(minimumCount: next)
+        #expect(rows.elementsEqual(history.suffix(next)))
+      }
+      #expect(rows.elementsEqual(page.visibleMessages))
+    }
+  }
+
+  @Test func initialLayoutAlwaysReachesAnOversizedPreviousMessage() {
+    let report = String(repeating: "- 详情\n", count: 240)
+    let history = messages(["前文", report, "最新"])
+    let page = HermesMessageWindow(history)
+    #expect(page.rowsForLayout(minimumCount: 0).count == 1)
+    #expect(page.nextLayoutCount(after: 1) == 2)
+    #expect(page.rowsForLayout(minimumCount: 2).first?.text == report)
+    #expect(page.nextLayoutCount(after: 2) == 3)
+    #expect(HermesMessageWindow([]).rowsForLayout(minimumCount: 0).isEmpty)
+  }
+
+  @Test func prependingRowsPreservesReadingDistanceAndFillsTallViewports() throws {
+    let old = HermesTimelineViewport(
+      contentHeight: 1_300, viewport: CGRect(x: 0, y: 120, width: 520, height: 600), hasEarlierRows: true
+    )
+    let distance = try #require(old.distanceToBottom)
+    #expect(distance == 580)
+    let more = HermesTimelineViewport(
+      contentHeight: 2_400, viewport: CGRect(x: 0, y: 1_220, width: 520, height: 600), hasEarlierRows: true
+    )
+    #expect(more.distanceToBottom == nil)
+    #expect(abs(more.anchorY(preserving: distance) * more.scrollRange - 1_220) < 0.001)
+    let tall = CGRect(x: 0, y: 0, width: 520, height: 1_600)
+    #expect(HermesTimelineViewport(contentHeight: 120, viewport: tall, hasEarlierRows: true).distanceToBottom == 0)
+    #expect(HermesTimelineViewport(contentHeight: 120, viewport: tall, hasEarlierRows: false).distanceToBottom == nil)
   }
 
   @Test func sharedPhoneWindowKeepsOriginalDefaults() {

@@ -5,7 +5,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct HermesMessageRow: View {
-  @EnvironmentObject private var store: HermesChatStore
   let message: HermesChatMessage
   let spaceID: String
   let selectionMode: Bool
@@ -260,6 +259,13 @@ private struct HermesMarkdownText: View {
           inlineText(value)
             .font(headingFont(level))
             .padding(.top, level <= 2 ? 2 : 0)
+        case .list(let items):
+          Text(items)
+            .foregroundColor(isClient ? .white : .primary)
+            .lineLimit(nil)
+            .lineSpacing(7)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 4)
         case .unordered(let value):
           HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("•")
@@ -314,17 +320,54 @@ private struct HermesMarkdownText: View {
   }
 }
 
-private enum HermesMarkdownBlockParser {
-  @MainActor private static let cache = HermesRenderCache<[Block]>()
+@MainActor
+enum HermesMarkdownBlockParser {
+  private static let cache = HermesRenderCache<[Block]>()
 
-  @MainActor static func cached(_ source: String) -> [Block] {
-    cache.value(for: source) { parse(source) }
+  static func cached(_ source: String) -> [Block] {
+    cache.value(for: source) { compactLists(parse(source)) }
+  }
+
+  // Keep long items in their original hanging-indent layout. Short runs can share
+  // a single selectable Text without allowing Markdown syntax to cross item boundaries.
+  private static func compactLists(_ blocks: [Block]) -> [Block] {
+    guard blocks.count >= 3 else { return blocks }
+    var result = [Block]()
+    var items = [(prefix: String, text: String)]()
+    func flush() {
+      guard !items.isEmpty else { return }
+      defer { items.removeAll(keepingCapacity: true) }
+      guard items.count >= 3 else { return }
+      let start = result.count - items.count
+      var text = AttributedString()
+      for (index, item) in items.enumerated() {
+        text.append(AttributedString((index == 0 ? "" : "\n") + item.prefix))
+        text.append(HermesInlineMarkdownCache.value(for: item.text))
+      }
+      let block = Block(id: result[start].id, kind: .list(text))
+      result.replaceSubrange(start..., with: [block])
+    }
+    for block in blocks {
+      switch block.kind {
+      case .unordered(let text) where text.utf8.count <= 96:
+        items.append(("•  ", text))
+      case .ordered(let marker, let text) where text.utf8.count <= 96:
+        items.append(("\(marker).  ", text))
+      default:
+        flush()
+      }
+      result.append(block)
+      if items.count == 24 { flush() }
+    }
+    flush()
+    return result
   }
 
   struct Block: Identifiable {
     enum Kind {
       case paragraph(String)
       case heading(level: Int, text: String)
+      case list(AttributedString)
       case unordered(String)
       case ordered(marker: String, text: String)
       case quote(String)
