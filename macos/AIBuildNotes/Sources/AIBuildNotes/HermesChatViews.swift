@@ -237,8 +237,8 @@ struct HermesChatView: View {
   @State private var selectedMessageIDs = Set<String>()
   @State private var selectionMode = false
   @State private var pendingDelete: [HermesChatMessage] = []
-  @State private var visibleMessageLimit = 40
-  @State private var visibleSearchResultLimit = 40
+  @State private var expandedMessageCount = 0
+  @State private var expandedSearchResultCount = 0
   @State private var composerFocused = false
 
   private var profile: HermesChatProfile? { store.selectedProfile }
@@ -255,30 +255,23 @@ struct HermesChatView: View {
     }
   }
 
-  private var visibleMessages: [HermesChatMessage] {
+  private var messageWindow: HermesMessageWindow {
     if hasSearchQuery {
-      let matches = matchingMessages
-      return Array(matches.suffix(HermesMessageWindow.visibleCount(in: matches, limit: visibleSearchResultLimit)))
+      return HermesMessageWindow(matchingMessages, expandedCount: expandedSearchResultCount)
     }
-    return Array(messages.suffix(HermesMessageWindow.visibleCount(in: messages, limit: visibleMessageLimit)))
-  }
-
-  private var hiddenLocalMessageCount: Int {
-    if hasSearchQuery {
-      return max(0, matchingMessages.count - visibleMessages.count)
-    }
-    return max(0, messages.count - visibleMessages.count)
+    return HermesMessageWindow(messages, expandedCount: expandedMessageCount)
   }
 
   var body: some View {
     Group {
       if let profile {
+        let window = messageWindow
         VStack(spacing: 0) {
           chatHeader(profile)
           Divider()
-          if showsSearch { searchBar }
+          if showsSearch { searchBar(window) }
           if store.isConfigured(spaceID: profile.id) {
-            messageTimeline(profile)
+            messageTimeline(profile, window: window)
               .id(profile.id)
             Divider()
             composer(profile)
@@ -326,7 +319,7 @@ struct HermesChatView: View {
       Text("附件密文也会从 Cloudflare 删除，此操作无法撤销。")
     }
     .onChange(of: searchText) { _, _ in
-      visibleSearchResultLimit = 40
+      expandedSearchResultCount = 0
     }
     .onAppear {
       HermesTemporaryAttachmentFiles.cleanupExpired()
@@ -412,14 +405,14 @@ struct HermesChatView: View {
     .frame(minHeight: 62)
   }
 
-  private var searchBar: some View {
+  private func searchBar(_ window: HermesMessageWindow) -> some View {
     HStack(spacing: 10) {
       Image(systemName: "magnifyingglass")
         .foregroundStyle(.secondary)
       TextField("搜索本机缓存中的文字或附件名称", text: $searchText)
         .textFieldStyle(.plain)
       if !searchText.isEmpty {
-        Text("\(visibleMessages.count)/\(matchingMessages.count) 条")
+        Text("\(window.visibleMessages.count)/\(window.totalCount) 条")
           .font(.caption.monospacedDigit())
           .foregroundStyle(.secondary)
         Button {
@@ -438,7 +431,7 @@ struct HermesChatView: View {
     .overlay(alignment: .bottom) { Divider() }
   }
 
-  private func messageTimeline(_ profile: HermesChatProfile) -> some View {
+  private func messageTimeline(_ profile: HermesChatProfile, window: HermesMessageWindow) -> some View {
     ScrollViewReader { proxy in
       ScrollView {
         // The explicit message window bounds this stack. Measuring its real heights
@@ -447,7 +440,7 @@ struct HermesChatView: View {
           securityBanner
             .padding(.bottom, 4)
 
-          if visibleMessages.isEmpty {
+          if window.visibleMessages.isEmpty {
             ContentUnavailableView {
               Label(
                 showsSearch && !searchText.isEmpty ? "没有搜索结果" : "开始与 Hermes 对话",
@@ -462,18 +455,18 @@ struct HermesChatView: View {
             }
             .frame(minHeight: 260)
           } else {
-            if hiddenLocalMessageCount > 0 {
+            if window.hiddenCount > 0 {
               Button {
                 if hasSearchQuery {
-                  visibleSearchResultLimit += 40
+                  expandedSearchResultCount = window.countAfterLoadingEarlier()
                 } else {
-                  visibleMessageLimit += 40
+                  expandedMessageCount = window.countAfterLoadingEarlier()
                 }
               } label: {
                 Label(
                   hasSearchQuery
-                    ? "加载更早的搜索结果（还有 \(hiddenLocalMessageCount) 条）"
-                    : "加载更早的本地消息（还有 \(hiddenLocalMessageCount) 条）",
+                    ? "加载更早的搜索结果（还有 \(window.hiddenCount) 条）"
+                    : "加载更早的本地消息（还有 \(window.hiddenCount) 条）",
                   systemImage: "clock.arrow.circlepath"
                 )
               }
@@ -482,7 +475,7 @@ struct HermesChatView: View {
               .foregroundStyle(.secondary)
               .padding(.bottom, 4)
             }
-            ForEach(visibleMessages) { message in
+            ForEach(window.visibleMessages) { message in
               HermesMessageRow(
                 message: message,
                 spaceID: profile.id,

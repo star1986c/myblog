@@ -6,18 +6,33 @@ public enum HermesChatMessageWindow {
   public static let initialTextBudget = 16_000
 
   public static func visibleCount(in messages: [HermesChatMessage], limit: Int) -> Int {
-    guard !messages.isEmpty else { return 0 }
-    var initialCount = 0
-    var remaining = initialTextBudget
-    for message in messages.suffix(pageSize).reversed() {
-      // Newlines create separate Markdown/Text layout blocks even in short reports.
-      let cost = message.text.utf8.count
-        + message.text.utf8.reduce(0) { $0 + ($1 == 10 ? 80 : 0) }
-        + message.attachments.count * 1_000
-      if initialCount > 0 && cost > remaining { break }
-      initialCount += 1
-      remaining -= cost
-    }
+    let initialCount = pageCount(in: messages.suffix(pageSize), budget: initialTextBudget)
     return min(messages.count, initialCount + max(0, limit - pageSize))
+  }
+
+  /// Count a contiguous suffix. The newest message always fits, even on its own.
+  package static func pageCount(
+    in candidates: ArraySlice<HermesChatMessage>, budget: Int, contextBudget: Int = 0
+  ) -> Int {
+    var count = 0
+    var remaining = budget
+    for message in candidates.reversed() {
+      remaining -= message.text.utf8.count + message.attachments.count * 1_000
+      // Stop scanning as soon as this message exhausts the layout budget.
+      if remaining >= 0 {
+        for byte in message.text.utf8 where byte == 10 {
+          remaining -= 80
+          if remaining < 0 { break }
+        }
+      }
+      if count == 0 {
+        // A very long reply can still leave room for the question that prompted it.
+        if contextBudget > 0 { remaining = max(remaining, contextBudget) }
+      } else if remaining < 0 {
+        break
+      }
+      count += 1
+    }
+    return count
   }
 }

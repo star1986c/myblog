@@ -10,12 +10,12 @@ const viewsPath = new URL(
 test("macOS bounds normal and local-search message rendering with explicit load-more controls", async () => {
   const source = await readFile(viewsPath, "utf8");
 
-  assert.match(source, /@State private var visibleMessageLimit = 40/);
-  assert.match(source, /@State private var visibleSearchResultLimit = 40/);
-  assert.match(source, /HermesMessageWindow.visibleCount\(in: messages, limit: visibleMessageLimit\)/);
-  assert.match(source, /HermesMessageWindow.visibleCount\(in: matches, limit: visibleSearchResultLimit\)/);
-  assert.match(source, /visibleMessageLimit \+= 40/);
-  assert.match(source, /visibleSearchResultLimit \+= 40/);
+  assert.match(source, /HermesMessageWindow\(messages, expandedCount: expandedMessageCount\)/);
+  assert.match(source, /HermesMessageWindow\(matchingMessages, expandedCount: expandedSearchResultCount\)/);
+  assert.match(source, /expandedMessageCount = window\.countAfterLoadingEarlier\(\)/);
+  assert.match(source, /expandedSearchResultCount = window\.countAfterLoadingEarlier\(\)/);
+  assert.match(source, /\.onChange\(of: searchText\) \{ _, _ in\s*expandedSearchResultCount = 0/);
+  assert.match(source, /ForEach\(window\.visibleMessages\)/);
   assert.match(source, /加载更早的本地消息/);
   assert.match(source, /加载更早的搜索结果/);
 });

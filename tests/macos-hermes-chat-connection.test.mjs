@@ -125,11 +125,15 @@ test("macOS binds negative action ACKs and attachment sends to their generations
   );
   assert.match(
     storeSource,
-    /let sendConfigurationGeneration = configurationGeneration[\s\S]*guard sendConfigurationGeneration == configurationGeneration[\s\S]*expectedConfigurationGeneration: sendConfigurationGeneration[\s\S]*guard sendConfigurationGeneration == configurationGeneration/,
+    /#else\s*private var acceptedEpoch: Int \{ configurationGeneration \}\s*#endif/,
+  );
+  assert.match(
+    storeSource,
+    /let sendConfigurationGeneration = configurationGeneration[\s\S]*guard sendConfigurationGeneration == configurationGeneration[\s\S]*expectedConfigurationGeneration: acceptedEpoch[\s\S]*guard sendConfigurationGeneration == configurationGeneration/,
   );
   assert.match(
     clientSource,
-    /profile\.configurationGeneration == expectedConfigurationGeneration/,
+    /requireReadyProfile\(spaceID, expectedEpoch: expectedConfigurationGeneration\)[\s\S]*profile\.configurationGeneration == expectedEpoch else \{\s*throw HermesChatStoreError\.connectionChanged/,
   );
   assert.match(
     storeSource,
@@ -137,7 +141,7 @@ test("macOS binds negative action ACKs and attachment sends to their generations
   );
   assert.match(
     storeSource,
-    /case \.message\(let spaceID, let message, let eventGeneration\):[\s\S]*guard eventGeneration == configurationGeneration/,
+    /case \.message\(let spaceID, let message, let eventGeneration\):\s*guard eventGeneration == acceptedEpoch/,
   );
 });
 
@@ -153,7 +157,7 @@ test("macOS typing fences preserve awaiting while terminal stops clear it", asyn
   );
   assert.match(
     storeSource,
-    /case \.typing\(let spaceID, let active, let terminal, let eventGeneration\):[\s\S]*guard eventGeneration == configurationGeneration[\s\S]*cancelTyping\(spaceID\)[\s\S]*if terminal \{ cancelAwaiting\(spaceID\) \}/,
+    /case \.typing\(let spaceID, let active, let terminal, let eventGeneration\):\s*guard eventGeneration == acceptedEpoch[\s\S]*cancelTyping\(spaceID\)[\s\S]*if terminal \{ cancelAwaiting\(spaceID\) \}/,
   );
 });
 
